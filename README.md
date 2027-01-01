@@ -20,12 +20,12 @@ https://github.com/lippard661/reportnew
 The OpenBSD package is signed with signify (the signature is embedded in
 the gzip header). To verify:
 ```
-signify -Vz -p discord.org-2026-pkg.pub -x reportnew-<version>.tgz -m /dev/null
+signify -Vz -p discord.org-2027-pkg.pub -x reportnew-<version>.tgz -m /dev/null
 ```
 (`signify-openbsd` on Linux.) It prints nothing and exits 0 if the
 signature is good. With the public key installed in `/etc/signify`,
 `pkg_add` on OpenBSD verifies the package itself.
-Public key: https://www.discord.org/lippard/software/discord.org-2026-pkg.pub
+Public key: https://www.discord.org/lippard/software/discord.org-2027-pkg.pub
 
 ## Features
 

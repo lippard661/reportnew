@@ -350,6 +350,16 @@
 #    signatures in single-host configs (my_host returned false when no
 #    host block was in effect, so -c skipped them). The usage message
 #    lists -p.
+# Modified 1 January 2027 by Claude Opus 5.5 at the direction of Jim
+#    Lippard (1.41): a macro that refers back to itself, directly or
+#    through other macros, is reported ("Preproc macro loop %%A%% ->
+#    %%B%% -> %%A%%") instead of making reportnew, and -c, loop forever.
+#    -c now ends "N issue(s) identified in config file." and exits 1 if
+#    it found an undefined or looping macro (it said "No issues
+#    identified" after the warning and exited 0). Every exit after
+#    send_error or send_notify reporting a failure (config errors, size
+#    file errors) now exits 1; a bare exit made them exit 0, so a caller
+#    or a script checking reportnew -c could not tell them from success.
 
 # Suggested enhancements:
 # * Process all rotated logs and original log, as well as all components
@@ -443,7 +453,7 @@ my $SIGNIFY = '/usr/bin/signify';
 my $ETC_DIR = '/etc';
 my $ZONEINFO_DIR = '/usr/share/zoneinfo';
 
-my $VERSION = 'reportnew 1.40 of 15 October 2026';
+my $VERSION = 'reportnew 1.41 of 1 January 2027';
 
 my $DEFAULT_CONFIG_DIR = '/etc/reportnew';
 my $DEFAULT_CONFIG_NAME = 'reportnew.conf';
@@ -578,6 +588,7 @@ use vars qw(
 use vars qw(
     $debug_mode
     $config_check
+    $config_check_issues
     %opts
     %defined_hosts
     %defined_hostlog
@@ -693,6 +704,10 @@ if ($^O eq 'openbsd') {
 parse_config ($config_file);
 
 if ($config_check) {
+    if ($config_check_issues) {
+	print "$config_check_issues issue(s) identified in config file.\n";
+	exit 1;
+    }
     print "No issues identified in config file.\n";
     exit;
 }
@@ -1179,7 +1194,7 @@ sub parse_config {
 		    if ($directive eq 'hosts') {
 			if ($multihost_config && $oldstyle_multihost) {
 			    send_error ($config_file, "Found \"hosts:\" directive while using old style \"begin-host:\" and \"end-host:\" directives on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			elsif (!$multihost_config) {
 			    $multihost_config = 1;
@@ -1200,7 +1215,7 @@ sub parse_config {
 		    elsif ($directive eq 'begin-host') {
 			if ($multihost_config && !$oldstyle_multihost) {
 			    send_error ($config_file, "Found \"begin-host:\" directive while using new style \"hosts:\" directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			elsif (!$multihost_config) {
 			    $multihost_config = 1;
@@ -1219,11 +1234,11 @@ sub parse_config {
 		    elsif ($directive eq 'end-host') {
 			if ($multihost_config && !$oldstyle_multihost) {
 			    send_error ($config_file, "Found \"end-host:\" directive while using new style \"hosts:\" directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			if ($current_host ne $value) {
 			    send_error ($config_file, "end-host directive does not match begin-host directive (which uses \"$current_host\") on line $line_num. $value\n");
-			    exit;
+			    exit 1;
 			}
 			if ($current_host eq $HOSTNAME || $current_host eq $SHORT_HOSTNAME) {
 			    $found_my_host = 1;
@@ -1243,32 +1258,32 @@ sub parse_config {
 		    elsif ($directive eq 'master_notify') {
 			if (defined ($master_notify)) {
 			    send_error ($config_file, "Second master_notify directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			if (!valid_email ($value)) {
 			    send_error ($config_file, "Invalid email address in master_notify directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			$master_notify = $value;
 		    }
 		    elsif ($directive eq 'size_file') {
 			if (defined ($size_file)) {
 			    send_error ($config_file, "Second size_file directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			$size_file = $value;
 		    }
 		    elsif ($directive eq 'email_sender') {
 			if (defined ($email_sender)) {
 			    send_error ($config_file, "Second email_sender directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			$email_sender = $value;
 		    }
 		    elsif ($directive eq 'privsep') {
 			if ($have_privsep) {
 			    send_error ($config_file, "Second privsep directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			$have_privsep = 1; # $use_privsep could come from -p
 			if ($value eq 'yes') {
@@ -1279,31 +1294,31 @@ sub parse_config {
 			}
 			else {
 			    send_error ($config_file, "Invalid value for privsep directive on line $line_num, must be \"yes\" or \"no\". $value");
-			    exit;
+			    exit 1;
 			}
 		    }
 		    elsif ($directive eq 'signify_pubkey') {
 			if (defined ($signify_pubkey)) {
 			    send_error ($config_file, "Second signify_pubkey directive on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			$signify_pubkey = $value;
 			if ($signify_pubkey !~  /^[\w\-\.]+$/) {
 			    send_error ($config_file, "Invalid signify_pubkey file name \"$signify_pubkey\" line $line_num. $_\n");
-			    exit;
+			    exit 1;
 			}
 			$signify_pubkey .= '.pub' if (substr ($signify_pubkey, length ($signify_pubkey) - 4, 4)) ne '.pub';
 			if (!-e "$SIGNIFY_DIR/$signify_pubkey") {
 			    send_error ($config_file, "Signify public key doesn't exist, \"$signify_pubkey\" on line $line_num. $_\n");
-			    exit;
+			    exit 1;
 			}
 			if (!-r "$SIGNIFY_DIR/$signify_pubkey") {
 			    send_error ($config_file, "Signify public key is not readable, \"$signify_pubkey\" on line $line_num. $_\n");
-			    exit;	
+			    exit 1;	
 			}
 			if (!$have_signify) {
 			    send_error ($config_file, "$signify_problem, but signify  public key is defined, \"$signify_pubkey\" on line $line_num. $_\n");
-			    exit;	
+			    exit 1;	
 			}
 			$signify_pubkey = $SIGNIFY_DIR . '/' . $signify_pubkey;
 		    }
@@ -1314,7 +1329,7 @@ sub parse_config {
 			my $constraint = parse_time_spec ($spec);
 			if (!defined($constraint)) {
 			    send_error($config_file, "Invalid time specification on line $line_num: $spec\nHours must be 00-23, minutes must be 00-59. $_\n");
-			    exit;
+			    exit 1;
 			}
 			my $is_applicable = evaluate_time_constraint ($constraint, time());
 
@@ -1337,7 +1352,7 @@ sub parse_config {
 				foreach $host (@hosts) {
 				    if ($defined_hostlog{"$host:$value"}) {
 					send_error ($config_file, "Previously defined logfile for host $host on line $line_num. $value");
-					exit;
+					exit 1;
 				    }
 				    $defined_hostlog{"$host:$value"} = 1;
 				}
@@ -1347,13 +1362,13 @@ sub parse_config {
 			    }
 			    else {
 				send_error ($config_file, "Previously defined logfile on line $line_num. $value");
-				exit;
+				exit 1;
 			    }
 			}
 			# Do minimal validation on log name.
 			if (!valid_logfile_format ($value)) {
 			    send_error ($config_file, "Invalid logfile name on line $line_num. $value");
-			    exit;
+			    exit 1;
 			}
 			if ($value =~ /^journal (unit|syslog-id|syslog-facility)/) {
 			    # Don't validate the journal info if we're doing a config check unless we're on the right host.
@@ -1375,7 +1390,7 @@ sub parse_config {
 		    elsif ($directive eq 'match') {
 			if (!defined ($current_logfile)) {
 			    send_error ($config_file, "No log directive corresponding to match directive on line $line_num. $_");
-			    exit;
+			    exit 1;
 			}
 			if (($value eq 'all') || valid_regexp ($value) || ($value =~ /^session-with (.*$)/ && valid_regexp ($1))) {
 			    $rule_text = $value;
@@ -1413,13 +1428,13 @@ sub parse_config {
 			}
 			else {
 			    send_error ($config_file, "Invalid match directive on line $line_num. $_");
-			    exit;
+			    exit 1;
 			}
 		    }
 		    elsif ($directive eq 'exclude') {
 			if (!defined ($current_logfile)) {
 			    send_error ($config_file, "No log directive corresponding to exclude directive on line $line_num. $_");
-			    exit;
+			    exit 1;
 			}
 			if (($value eq 'none') || valid_regexp ($value) || ($value =~ /^session-without (.*$)/ && valid_regexp ($1))) {
 			    $rule_text = $value;
@@ -1432,14 +1447,14 @@ sub parse_config {
 				    $rule_type = 'session_without';
 				    if (!$current_match_session_match_flag) {
 					send_error ($config_file, "Exclude directive is a session match but corresponding match directive is not on line $line_num. $_");
-					exit;
+					exit 1;
 				    }
 				}
 				else {
 				    $rule_type = 're';
 				    if ($current_match_session_match_flag) {
 					send_error ($config_file, "Exclude directive is not a session match but corresponding match directive is on line $line_num. $_");
-					exit;
+					exit 1;
 				    }
 				}
 				# Do preproc macro substitution.
@@ -1462,13 +1477,13 @@ sub parse_config {
 			}
 			else {
 			    send_error ($config_file, "Invalid exclude directive on line $line_num. $_");
-			    exit;
+			    exit 1;
 			}
 		    }
 		    elsif ($directive eq 'times') {
 			    if (!defined($current_logfile)) {
 				send_error($config_file, "No log directive corresponding to times directive on line $line_num. $_");
-				exit;
+				exit 1;
 			    }
     
 			    my $num_matches = defined($match_hash{$current_logfile}) ? scalar(@{$match_hash{$current_logfile}}) : 0;
@@ -1476,11 +1491,11 @@ sub parse_config {
     
 			    if ($num_matches == 0) {
 				send_error ($config_file, "times directive on line $line_num must come after match directive");
-				exit;
+				exit 1;
 			    }
 			    if ($num_excludes != $num_matches) {
 				send_error ($config_file, "times directive on line $line_num must come after exclude directive (use 'exclude: none' if no exclusions)");
-				exit;
+				exit 1;
 			    }
 
 			    # Evaluate the time constraint
@@ -1494,7 +1509,7 @@ sub parse_config {
 
 			    if (!exists($time_ranges{$range_name})) {
 				send_error($config_file, "Undefined time range '$range_name' on line $line_num");
-				exit;
+				exit 1;
 			    }
 
 			    my $applicable = $negate ? !$time_ranges{$range_name} : $time_ranges{$range_name};
@@ -1509,7 +1524,7 @@ sub parse_config {
 		    elsif ($directive eq 'action') {
 			if (!defined ($current_logfile)) {
 			    send_error ($config_file, "No log directive corresponding to action directive on line $line_num. $_");
-			    exit;
+			    exit 1;
 			}
 
 			# Validate that we have matching match and exclude directives
@@ -1518,11 +1533,11 @@ sub parse_config {
     
 			if ($num_matches == 0) {
 			    send_error ($config_file, "action directive on line $line_num has no corresponding match directive");
-			    exit;
+			    exit 1;
 			}
 			if ($num_excludes != $num_matches) {
 			    send_error ($config_file, "action directive on line $line_num: mismatch between number of match ($num_matches) and exclude ($num_excludes) directives. Each match must have a corresponding exclude (use 'exclude: none' if no exclusions needed)");
-			    exit;
+			    exit 1;
 			}
 			# Check for semicolon (multiple actions).
 			# Syntax: "action: notify email@example.com; execute script.sh"
@@ -1556,13 +1571,13 @@ sub parse_config {
 			    # Validate second action must be text or execute.
 			    if ($idx == 1 && $action ne 'execute' && $action ne 'text') {
 				send_error ($config_file, "Second action after semicolon must be \"text\" or \"execute\" on line $line_num. $_");
-				exit;
+				exit 1;
 			    }
 
 			    # Validate first action cannot be execute if there's a second.
 			    if ($idx == 0 && @action_specs == 2 && $action eq 'execute') {
 				send_error ($config_file, "Cannot have \"execute\" as first action when using semicolon syntax on line $line_num. $_");
-				exit;
+				exit 1;
 			    }
 
 			    # Prevent duplicate action types (e.g., "text A; text B" or "notify A; notify B").
@@ -1570,7 +1585,7 @@ sub parse_config {
 				my ($first_action) = split (/,/, $parsed_actions[0], 2);
 				if ($first_action eq $action) {
 				    send_error ($config_file, "Cannot use the same action type twice in one action directive on line $line_num. $_");
-				    exit;
+				    exit 1;
 				}
 			    }
 
@@ -1583,14 +1598,14 @@ sub parse_config {
 				    foreach my $check_email (@check_emails) {
 					if (!valid_email ($check_email)) {
 					    send_error ($config_file, "Invalid email address(es) following \"notify\" action in action directive on line $line_num. $_");
-					    exit;
+					    exit 1;
 					}
 				    }
 				    push (@parsed_actions, "$action,$action_value");
 				}
 				else {
 				    send_error ($config_file, "Missing email address(es) following \"notify\" action in action directive on line $line_num. $_");
-				    exit;
+				    exit 1;
 				}
 			    }
 			    # action: text
@@ -1601,7 +1616,7 @@ sub parse_config {
 				    foreach my $check_email (@check_emails) {
 					if (!valid_email ($check_email)) {
 					    send_error ($config_file, "Invalid email address(es) following \"text\" action in action directive on line $line_num. $_");
-					    exit;
+					    exit 1;
 					}
 				    }
 				    push (@parsed_actions, "$action,$action_value");
@@ -1609,14 +1624,14 @@ sub parse_config {
 				}
 				else {
 				    send_error ($config_file, "Missing email address(es) following \"text\" action in action directive on line $line_num. $_");
-				    exit;
+				    exit 1;
 				}
 			    }
 			    # action: alert
 			    elsif ($action eq 'alert') {
 				if (defined ($action_value)) {
 				    send_error ($config_file, "Extraneous data following \"alert\" action in action directive on line $line_num. $_");
-				    exit;
+				    exit 1;
 				}
 				push (@parsed_actions, $action);
 			    }
@@ -1626,7 +1641,7 @@ sub parse_config {
 				    # Validate script name (no path traversal, alphanumeric/underscore/hyphen/dot only)
 				    if ($action_value !~ /^[\w\-\.]+$/) {
 					send_error ($config_file, "Invalid script name \"$action_value\" following \"execute\" action in action directive on line $line_num. $_");
-					exit;
+					exit 1;
 				    }
 
 				    # Construct full script path
@@ -1637,27 +1652,27 @@ sub parse_config {
 					# Verify script exists and is readable
 					if (!-r $script_path) {
 					    send_error ($config_file, "Cannot read execute script \"$script_path\" specified on line $line_num. $_");
-					    exit;
+					    exit 1;
 					}
 
 					# Verify script is a regular file (not symlink or directory)
 					if (!-f $script_path || -l $script_path) {
 					    send_error ($config_file, "Execute script \"$script_path\" must be a regular file (not symlink or directory) on line $line_num. $_");
-					    exit;
+					    exit 1;
 					}
 
 					# Verify signify signature exists and is valid
 					if (!defined ($signify_pubkey)) {
 					    send_error ($config_file, "No signify_pubkey directive has been parsed yet in config file before use of execute script \"$script_path\" on line $line_num. $_");
-					    exit;
+					    exit 1;
 					}
 					if (!$have_signify) {
 					    send_error ($config_file, "$signify_problem, cannot verify signature on execute script \"$script_path\" on line $line_num. $_");
-					    exit;	
+					    exit 1;	
 					}
 					if (!verify_signify_sig ($script_path)) {
 					    send_error ($config_file, "Cannot verify signify signature on execute script \"$script_path\" on line $line_num. $_");
-					    exit;
+					    exit 1;
 					}
 				    }
 				
@@ -1667,13 +1682,13 @@ sub parse_config {
 				}
 				else {
 				    send_error ($config_file, "Missing script name following \"execute\" action in action directive on line $line_num. $_");
-				    exit;
+				    exit 1;
 				}
 			    }
 			    # Other actions?
 			    else {
 				send_error ($config_file, "Unknown action \"$action\" specified in action directive on line $line_num. $_");
-				exit;
+				exit 1;
 			    }
 			}
 
@@ -1694,7 +1709,7 @@ sub parse_config {
 		    elsif ($directive eq 'notify') {
 			if (!defined ($current_logfile)) {
 			    send_error ($config_file, "No log directive corresponding to notify directive on line $line_num. $_");
-			    exit;
+			    exit 1;
 			}
 			# Store as array ref for consistency with action: directive
 			push (@{$action_hash{$current_logfile}}, ["$directive,$value"]);
@@ -1707,30 +1722,30 @@ sub parse_config {
 			$macro_file = $value;
 			if ($macro_file !~  /^[\w\-\.]+$/) {
 			    send_error ($config_file, "Invalid macro include file name \"$macro_file\" in macro \"$macro_name\" on line $line_num. $_\n");
-			    exit;
+			    exit 1;
 			}
 			$macro_file = $MACRO_DIR . '/' . $macro_file;
 			# Don't verify readability during config check if not current host.
 			if (!$config_check || my_host ($line_num, $current_host)) {
 			    if (!-r $macro_file) {
 				send_error ($config_file, "Cannot read macro include file $macro_file in macro \"$macro_name\" on line $line_num. $_\n");
-				exit;
+				exit 1;
 			    }
 			}
 			if ($directive =~ /signed/) {
 			    if (!defined ($signify_pubkey)) {
 				send_error ($config_file, "No signify_pubkey directive has been parsed yet in config file before use of macro include file \"$macro_file\" on line $line_num. $_\n");
-				exit;
+				exit 1;
 			    }
 			    # Don't verify presence of Signify.pm or signature during config check if not current host.
 			    if (!$config_check || my_host ($line_num, $current_host)) {
 				if (!$have_signify) {
 				    send_error ($config_file, "$signify_problem, cannot verify signature on signed macro include file \"$macro_file\" on line $line_num. $_\n");
-				    exit;	
+				    exit 1;	
 				}
 				if (!verify_signify_sig ($macro_file)) {
 				    send_error ($config_file, "Cannot verify signify signature on signed macro include file \"$macro_file\" on line $line_num. $_\n");
-				    exit;
+				    exit 1;
 				}
 			    }
 			}
@@ -1767,7 +1782,7 @@ sub parse_config {
 		    }
 		    else {
 			send_error ($config_file, "Unknown directive on line $line_num. $_");
-			exit;
+			exit 1;
 		    }
 		}
 	    }
@@ -1782,7 +1797,7 @@ sub parse_config {
     # If multi-host, did we find our host in the config?
     if ($multihost_config && !$found_my_host) {
 	send_error ($config_file, "Did not find this host ($HOSTNAME) in config file.");
-	exit;
+	exit 1;
     }
 
     if (!defined ($size_file)) {
@@ -1911,7 +1926,7 @@ sub get_linux_journal_units {
     }
     else {
 	send_error ($config_file, "Cannot pull journal units from $SYSTEMCTL. $!\n");
-	exit;
+	exit 1;
     }
     return (@units);
 }
@@ -1930,7 +1945,7 @@ sub get_linux_journal_syslog_facilities {
     }
     else {
 	send_error ($config_file, "Cannot pull syslog facilities from $JOURNALCTL. $!\n");
-	exit;
+	exit 1;
     }
     return (@facilities);
 }
@@ -1955,11 +1970,11 @@ sub parse_macro {
     # need to convert all this stuff to subroutines.
     if (defined ($global_preproc_macro{$macro_name})) {
 	send_error ($config_file, "Previously defined global preproc macro \"$macro_name\" on line $line_num. $_\n");
-	exit;
+	exit 1;
     }
     if (defined ($preproc_macro{$macro_name})) {
 	send_error ($config_file, "Previously defined host preproc macro \"$macro_name\" on line $line_num. $_\n");
-	exit;
+	exit 1;
     }
     # Allow importation of macro value from a file in same
     # dir as config file. Only expand if either in global
@@ -1971,25 +1986,25 @@ sub parse_macro {
 	$macro_file = $1;
 	if ($macro_file !~  /^[\w\-\.]+$/) {
 	    send_error ($config_file, "Invalid macro value file name \"$macro_file\" in macro \"$macro_name\" on line $line_num. $_\n");
-	    exit;
+	    exit 1;
 	}
 	$macro_file = $MACRO_DIR . '/' . $macro_file;
 	if (!-r $macro_file) {
 	    send_error ($config_file, "Cannot read macro value file $macro_file in macro \"$macro_name\" on line $line_num. $_\n");
-	    exit;
+	    exit 1;
 	}
 	if ($macro_value =~ /^signed/) {
 	    if (!defined ($signify_pubkey)) {
 		send_error ($config_file, "No signify_pubkey directive has been parsed yet in config file before use of macro value file \"$macro_file\" on line $line_num. $_\n");
-		exit;			
+		exit 1;			
 	    }
 	    if (!$have_signify) {
 		send_error ($config_file, "$signify_problem, can't verify signature on signed macro value file \"$macro_file\" on line $line_num. $_\n");
-		exit;	
+		exit 1;	
 	    }
 	    if (!verify_signify_sig ($macro_file)) {
 		send_error ($config_file, "Cannot verify signify signature on signed macro value file \"$macro_file\" on line $line_num. $_\n");
-		exit;
+		exit 1;
 	    }
 	}
 	if (open (VALUEFILE, '<', $macro_file)) {
@@ -2011,7 +2026,7 @@ sub parse_macro {
 	}
 	else {
 	    send_error ($config_file, "Cannot open macro value file $macro_file in macro \"$macro_name\" on line $line_num. $! $_\n");
-	    exit;
+	    exit 1;
 	}
     }
     if ($current_context == $GLOBAL_CONTEXT) {
@@ -2024,11 +2039,11 @@ sub parse_macro {
 	if ($1 eq 'append') {
 	    if (defined ($global_append_macro{$macro_value})) {
 		send_error ($config_file, "Previously defined append global macro value \"$macro_value\" on line $line_num. $_\n");
-		exit;				
+		exit 1;				
 	    }
 	    if (defined ($append_macro{$macro_value})) {
 		send_error ($config_file, "Previously defined append host macro value \"$macro_value\" on line $line_num. $_\n");
-		exit;
+		exit 1;
 	    }
 	    if ($current_context == $GLOBAL_CONTEXT) {
 		$global_append_macro{$macro_value} = $macro_name;
@@ -2042,11 +2057,11 @@ sub parse_macro {
 	else {
 	    if (defined ($global_substitute_macro{$macro_value})) {
 		send_error ($config_file, "Previously defined substitute global macro value \"$macro_value\" on line $line_num. $_\n");
-		exit;
+		exit 1;
 	    }
 	    if (defined ($substitute_macro{$macro_value})) {
 		send_error ($config_file, "Previously defined substitute host macro value \"$macro_value\" on line $line_num. $_\n");
-		exit;
+		exit 1;
 	    }
 	    if ($current_context == $GLOBAL_CONTEXT) {
 		$global_substitute_macro{$macro_value} = $macro_name;
@@ -2060,7 +2075,7 @@ sub parse_macro {
     }
     elsif ($macro_options ne '') {
 	send_error ($config_file, "Invalid macro options for macro \"$macro_name\" on line $line_num. $_\n");
-	exit;
+	exit 1;
     }
 }
 
@@ -3753,7 +3768,7 @@ sub direct_read_process_acct_log {
 			    ($temp_fh, $temp_logfile) = mkstemp ("$temp_dir/reportnew.XXXXXXX");
 			    if (!defined ($temp_logfile)) {
 				send_error ($temp_logfile, "Could not open temp file $temp_logfile for writing. $!");
-				exit; # or just return?
+				exit 1; # or just return?
 			    }
 			}
 			else { # Create temp file (Linux, macOS).
@@ -3761,7 +3776,7 @@ sub direct_read_process_acct_log {
 			    ($temp_fh, $temp_logfile) = tempfile ("$temp_dir/reportnew.XXXXXXX");
 			    if (!defined ($temp_logfile)) {
 				send_error ($temp_logfile, "Could not open temp file $temp_logfile for writing. $!");
-				exit; # or just return?
+				exit 1; # or just return?
 			    }
 			}
 		    }
@@ -3802,7 +3817,7 @@ sub direct_read_process_acct_log {
 	} # open
 	else {
 	    send_error ($acct_file, "Could not open acct file $acct_file. $!");
-	    exit;
+	    exit 1;
 	}
 	close ($acct_fh);
 	$/ = $NL;
@@ -3818,7 +3833,7 @@ sub direct_read_process_acct_log {
 	# This should provoke an error and exit, we never wrote anything
 	# out. This can happen if process accounting is turned off.
 	send_error ($acct_log, "Could not find any new records in acct file $acct_log (direct method). This shouldn't happen--is process accounting on?");
-	exit;
+	exit 1;
     }
     # Otherwise, close the temp file and return log path.
     close ($temp_fh);
@@ -3942,7 +3957,7 @@ sub read_process_acct_log {
 	    return ($temp_logfile, $new_checktime);
 	}
 	send_error ($acct_log, "Received unexpected response from privileged parent process trying to get Linux process accounting from $acct_log.");
-	exit; # or just return?
+	exit 1; # or just return?
     }
 
     # Read process accounting logs, out to end or to $checktime, whichever
@@ -3984,7 +3999,7 @@ sub read_process_acct_log {
 
 	if (!open (LASTCOMM, '-|', $LASTCOMM, '-f', $acct_file)) {
 	    send_error ($acct_file, "Could not open acct file $acct_file. $!");
-	    exit; # or just return?
+	    exit 1; # or just return?
 	}
 	while (<LASTCOMM>) {
 	    # Parse line, check time.  If lastcomm time <= $check_time,
@@ -4045,7 +4060,7 @@ sub read_process_acct_log {
 	($temp_fh, $temp_logfile) = mkstemp ("$temp_dir/reportnew.XXXXXXX");
 	if (!defined ($temp_logfile)) {
 	    send_error ($temp_logfile, "Could not open temp file $temp_logfile for writing. $!");
-	    exit; # or just return?
+	    exit 1; # or just return?
 	}
     }
     else {
@@ -4053,7 +4068,7 @@ sub read_process_acct_log {
 	($temp_fh, $temp_logfile) = tempfile ("$temp_dir/reportnew.XXXXXXX");
 	if (!defined ($temp_logfile)) {
 	    send_error ($temp_logfile, "Could not open temp file $temp_logfile for writing. $!");
-	    exit; # or just return?
+	    exit 1; # or just return?
 	}
 	chomp ($temp_logfile);
     }
@@ -4091,7 +4106,7 @@ sub read_linux_journal {
     ($temp_fh, $temp_logfile) = tempfile ("$temp_dir/reportnew.XXXXXXX");
     if (!defined ($temp_logfile)) {
 	send_error ($temp_logfile, "Could not open temp file $temp_logfile for writing. $!");
-	exit; # or just return?
+	exit 1; # or just return?
     }
     chomp ($temp_logfile);
 
@@ -4106,7 +4121,7 @@ sub read_linux_journal {
 	my $unit_arg = $1;
 	if (!grep ($_ eq $unit_arg, @linux_journal_units)) {
 	    send_error ($logfile, "Specified journal unit $unit_arg is not enabled.");
-	    exit; # or just return?
+	    exit 1; # or just return?
 	}
 	@selection_args = ('-u', $unit_arg);
     }
@@ -4119,13 +4134,13 @@ sub read_linux_journal {
 	my $syslog_facility_arg = $1;
 	if (!grep ($_ eq $syslog_facility_arg, @linux_journal_syslog_facilities)) {
 	    send_error ($logfile, "Specified journal syslog facility $syslog_facility_arg is not defined.");
-	    exit; # or just return?    
+	    exit 1; # or just return?    
 	}
 	@selection_args = ('--facility=' . $syslog_facility_arg);
     }
     else {
 	send_error ($logfile, "Could not parse journal logfile name. $logfile");
-	exit; # or just return?
+	exit 1; # or just return?
     }
     
     # Append date if checktime nonzero.
@@ -4134,7 +4149,7 @@ sub read_linux_journal {
     # Open journalctl to read log lines.
     if (!open (JOURNAL, '-|', $JOURNALCTL, @selection_args)) {
 	send_error ($logfile, "Could not open file handle for $JOURNALCTL. $!");
-	exit; # or just return?
+	exit 1; # or just return?
     }
 
     while (<JOURNAL>) {
@@ -4226,7 +4241,7 @@ sub read_size_file {
 	}
 	else {
 	    send_error ($size_file, "Cannot open size file. $!");
-	    exit;
+	    exit 1;
 	}
 
 	if (!defined ($current_logfile)) {
@@ -4735,20 +4750,20 @@ sub write_size_file {
     if (defined ($current_logfile) && $start_or_end == $LOG_APPEND) {
 	if (!open (SIZEFILE, '>>', $size_file)) {
 	    send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot open size file for appending. $!");
-	    exit;
+	    exit 1;
 	}
 	$lock_timeout_limit = time() + $SIZE_FILE_LOCK_TIMEOUT_LIMIT;
 	until (flock (SIZEFILE, LOCK_EX | LOCK_NB)) {
 	    if (time() > $lock_timeout_limit) {
 		send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot lock size file for writing. $!");
-		exit;
+		exit 1;
 	    }
 	    sleep 1;
 	}
 	print SIZEFILE "$current_logfile,$log_size{$current_logfile},$log_mtime{$current_logfile},$log_checktime{$current_logfile},null,0\n";
 	if (!flock (SIZEFILE, LOCK_UN)) {
 	    send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot unlock size file after appending. $!");
-	    exit;
+	    exit 1;
 	}
 	close (SIZEFILE);
 	return;
@@ -4764,16 +4779,16 @@ sub write_size_file {
 	    }
 	    else {
 		send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot lock size file for reading. $!");
-		exit;
+		exit 1;
 	    }
 	}
 	else {
 	    send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot open size file for reading. $!");
-	    exit;
+	    exit 1;
 	}
 	if (!flock (SIZEFILE, LOCK_UN)) {
 	    send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot unlock size file after reading. $!");
-	    exit;
+	    exit 1;
 	}
 	close (SIZEFILE);
     }
@@ -4786,14 +4801,14 @@ sub write_size_file {
     # Modified to remove race condition (was truncating before lock).
     if (!sysopen (SIZEFILE, $size_file, O_RDWR | O_CREAT, 0600)) {
 	send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot open size file for writing. $!");
-	exit;
+	exit 1;
     }
 
     $lock_timeout_limit = time() + $SIZE_FILE_LOCK_TIMEOUT_LIMIT;
     until (flock (SIZEFILE, LOCK_EX | LOCK_NB)) {
 	if (time() > $lock_timeout_limit) {
 	    send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot lock size file for writing. $!");
-	    exit;
+	    exit 1;
 	}
 	sleep 1;
     }
@@ -4801,7 +4816,7 @@ sub write_size_file {
     # Now have lock, truncate.
     truncate (SIZEFILE, 0) || do {
 	send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot truncate size file. $!");
-	exit;
+	exit 1;
     };
 
     # If we're writing out all log files, do that.
@@ -4858,7 +4873,7 @@ sub write_size_file {
     # Unlock and close size file.
     if (!flock (SIZEFILE, LOCK_UN)) {
 	send_notify ($SHORT_HOSTNAME, $size_file, $master_notify, $NOTIFY_STD, "Cannot unlock size file after writing. $!");
-	exit;
+	exit 1;
     }
     close (SIZEFILE);
 }
@@ -4876,46 +4891,55 @@ sub pid_exists {
 }
     
 # Subroutine to replace macro names with values on preprocessing.
-# Process host macros then global macros.
+# Host macros are looked up first, then global macros. A macro's value is
+# expanded in turn, so macros can use other macros; a macro met again while
+# it is still being expanded is a loop, which is reported (expanding it
+# would never end).
 sub preproc_macro_substitution {
     my ($orig_regexp_line, $line_num) = @_;
-    my ($more_to_process, $regexp_line, $macro_name, $global_macro);
+    my $problem;
 
-    $regexp_line = $orig_regexp_line;
+    (my $regexp_line = $orig_regexp_line) =~
+	s/%%([\w\-]+)%%/_preproc_macro_value ($1, [], \$problem)/ge;
+    return ($regexp_line) if (!defined ($problem));
 
-    $more_to_process = 1;
-
-    while ($more_to_process) {
-	if ($regexp_line =~ /%%([\w\-]+)%%/) {
-	    $macro_name = $1;
-	    $global_macro = 0;
-	    if (!defined ($preproc_macro{$macro_name})) {
-		if (defined ($global_preproc_macro{$macro_name})) {
-		    $global_macro = 1;
-		}
-		elsif ($config_check) {
-		    # Non-fatal error in config check mode. Leave macro unexpanded.
-		    print "Warning: Undefined preproc macro %%$macro_name%% on line $line_num. $orig_regexp_line\n";
-		    return ($regexp_line); # End processing on this line for config check.
-		}
-		else {
-		    send_error ($config_file, "Undefined preproc macro %%$macro_name%% on line $line_num. $orig_regexp_line");
-		    exit;
-		}
-	    }
-	    # Replace all occurrences.
-	    if ($global_macro) {
-		$regexp_line =~ s/%%$macro_name%%/$global_preproc_macro{$macro_name}/g;	
-	    }
-	    else {
-		$regexp_line =~ s/%%$macro_name%%/$preproc_macro{$macro_name}/g;
-	    }
-	}
-	else {
-	    $more_to_process = 0;
-	}
+    if ($config_check) {
+	# Non-fatal error in config check mode; counted, and the line is
+	# left unexpanded.
+	print "Warning: $problem on line $line_num. $orig_regexp_line\n";
+	$config_check_issues++;
+	return ($orig_regexp_line);
     }
-    return ($regexp_line);
+    send_error ($config_file, "$problem on line $line_num. $orig_regexp_line");
+    exit 1;
+}
+
+# Value of macro $macro_name with any macros in it expanded. @$chain holds
+# the macros being expanded around this one. On an undefined macro or a
+# loop, sets $$problem (first problem only) and returns ''.
+sub _preproc_macro_value {
+    my ($macro_name, $chain, $problem) = @_;
+    my $value;
+
+    return '' if (defined ($$problem));
+    if (grep { $_ eq $macro_name } @$chain) {
+	$$problem = 'Preproc macro loop ' .
+	    join (' -> ', map { "%%$_%%" } @$chain, $macro_name);
+	return '';
+    }
+    if (defined ($preproc_macro{$macro_name})) {
+	$value = $preproc_macro{$macro_name};
+    }
+    elsif (defined ($global_preproc_macro{$macro_name})) {
+	$value = $global_preproc_macro{$macro_name};
+    }
+    else {
+	$$problem = "Undefined preproc macro %%$macro_name%%";
+	return '';
+    }
+    my @inner_chain = (@$chain, $macro_name);
+    $value =~ s/%%([\w\-]+)%%/_preproc_macro_value ($1, \@inner_chain, $problem)/ge;
+    return ($value);
 }
 
 # Subroutine to rewrite output containing macro values by

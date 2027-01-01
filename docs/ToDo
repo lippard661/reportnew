@@ -1,5 +1,7 @@
 BUGS
 
+(Fixed 1.41) Identify self-referencing macros that generate a loop.
+
 (Fixed 1.40) Use new Signify.pm 1.3 calling method and require that version
 due to security issues in prior versions.
 
@@ -180,6 +182,10 @@ for them, anchor each end against likely separators (beginning of line,
 the right hand side). (DONE, also uses right bracket for right hand side)
 
 FEATURES:
+
+* (Done NEXTVERSION) Make sendmail error reporting more explicit about
+error codes (e.g., current message for OpenSMTPD's error 75 sounds fatal
+but is not; but the smae error 75 for Postfix would be).
 
 * (Done 1.38) Make text action report deduplication efforts and shorten
 hostnames on the current domain.
