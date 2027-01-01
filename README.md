@@ -185,6 +185,12 @@ known_fingerprints = "<file:fingerprints.txt>"
 known_fingerprints = "<signedfile:fingerprints.txt>"
 ```
 
+A preproc macro's value can use other macros
+(`CERTDIR = "%%CADIR%%/certs"`). They are expanded where used, so both
+need only be defined before the first line that uses them. A macro that
+refers back to itself, directly or through other macros, is reported as
+an error.
+
 Macro include files:
 ```
 include-macro-file: shared-macros.conf
@@ -450,7 +456,8 @@ reportnew [options] configfile
 
 -p          Use privilege separation
 -c          Check config file and exit (syntax, and the signatures of
-            execute scripts and signed macro files for this host)
+            execute scripts and signed macro files for this host;
+            exits 1 if it finds a problem)
 -d          Debug output
 -V          Display version
 ```
