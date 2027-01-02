@@ -1,5 +1,10 @@
 BUGS
 
+(Fixed 1.41a) Fix bug in looping macro detection that broke -c for
+multi-host configs. Make error message for a 75 error from sendmail
+be more descriptive when it's from OpenSMTPD (as it's a queued, non-fatal
+error, not a delivery failure).
+
 (Fixed 1.41) Identify self-referencing macros that generate a loop.
 
 (Fixed 1.40) Use new Signify.pm 1.3 calling method and require that version

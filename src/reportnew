@@ -360,6 +360,17 @@
 #    send_error or send_notify reporting a failure (config errors, size
 #    file errors) now exits 1; a bare exit made them exit 0, so a caller
 #    or a script checking reportnew -c could not tell them from success.
+# Modified 1 January 2027 by Claude Opus 5.5 at the direction of Jim
+#    Lippard (1.41a): -c no longer counts an undefined macro in a host
+#    block whose macro include file it skipped (the file is for another
+#    host, so the macro may be defined there); it prints a note instead.
+#    1.41 counted these, so -c exited 1 on every host but the one the
+#    file is for. A sendmail failure now names the sysexits code, a
+#    signal or an exec failure, and when sendmail is OpenSMTPD's (from
+#    /etc/mailer.conf on OpenBSD, or a symlink to smtpctl elsewhere) exit
+#    status 75 is reported as what it is: smtpd was not running, and the
+#    message was saved in /var/spool/smtpd/offline for delivery when smtpd
+#    starts. (For Postfix, 75 means the message could not be queued.)
 
 # Suggested enhancements:
 # * Process all rotated logs and original log, as well as all components
@@ -449,11 +460,33 @@ my $SYSTEMCTL = '/usr/bin/systemctl';
 
 my $LASTCOMM = '/usr/bin/lastcomm';
 my $SENDMAIL = '/usr/sbin/sendmail';
+my $MAILER_CONF = '/etc/mailer.conf'; # OpenBSD mailwrapper(8)
+
+# sysexits.h codes, used to describe a program's exit status.
+# What a code means in practice is up to the program: for sendmail,
+# 75 means "queued offline" to OpenSMTPD and "could not queue" to Postfix.
+my %SYSEXITS = (
+    64 => 'EX_USAGE: command line usage error',
+    65 => 'EX_DATAERR: data format error',
+    66 => 'EX_NOINPUT: cannot open input',
+    67 => 'EX_NOUSER: addressee unknown',
+    68 => 'EX_NOHOST: host name unknown',
+    69 => 'EX_UNAVAILABLE: service unavailable',
+    70 => 'EX_SOFTWARE: internal software error',
+    71 => 'EX_OSERR: system error',
+    72 => 'EX_OSFILE: critical OS file missing',
+    73 => "EX_CANTCREAT: can't create output file",
+    74 => 'EX_IOERR: input/output error',
+    75 => 'EX_TEMPFAIL: temporary failure, may be retried',
+    76 => 'EX_PROTOCOL: remote error in protocol',
+    77 => 'EX_NOPERM: permission denied',
+    78 => 'EX_CONFIG: configuration error',
+);
 my $SIGNIFY = '/usr/bin/signify';
 my $ETC_DIR = '/etc';
 my $ZONEINFO_DIR = '/usr/share/zoneinfo';
 
-my $VERSION = 'reportnew 1.41 of 1 January 2027';
+my $VERSION = 'reportnew 1.41a of 1 January 2027';
 
 my $DEFAULT_CONFIG_DIR = '/etc/reportnew';
 my $DEFAULT_CONFIG_NAME = 'reportnew.conf';
@@ -1156,6 +1189,7 @@ sub parse_config {
     my ($linux_journal_unit, $linux_journal_syslogid,
 	$linux_journal_syslogfacility);
     my $have_privsep = 0;
+    my $skipped_macro_file = 0; # -c skipped a macro file in this host block
 
     $line_num = 0;
     $specified_host = 0;
@@ -1192,6 +1226,7 @@ sub parse_config {
 		    ($directive, $value) = split (/:\s*/, $_, 2);
 
 		    if ($directive eq 'hosts') {
+			$skipped_macro_file = 0;
 			if ($multihost_config && $oldstyle_multihost) {
 			    send_error ($config_file, "Found \"hosts:\" directive while using old style \"begin-host:\" and \"end-host:\" directives on line $line_num. $value");
 			    exit 1;
@@ -1213,6 +1248,7 @@ sub parse_config {
 			}
 		    }
 		    elsif ($directive eq 'begin-host') {
+			$skipped_macro_file = 0;
 			if ($multihost_config && !$oldstyle_multihost) {
 			    send_error ($config_file, "Found \"begin-host:\" directive while using new style \"hosts:\" directive on line $line_num. $value");
 			    exit 1;
@@ -1409,7 +1445,7 @@ sub parse_config {
 				    $rule_type = 're';
 				}
 				# Do preproc macro substitution.
-				$value = preproc_macro_substitution ($value, $line_num) if ($value =~ /%%[\w\-]+%%/);
+				$value = preproc_macro_substitution ($value, $line_num, $skipped_macro_file) if ($value =~ /%%[\w\-]+%%/);
 				# Negate if it begins with ! and remove it.
 				my $neg = ($value =~ s{^!}{});
 				# Remove leading and trailing slash.
@@ -1458,7 +1494,7 @@ sub parse_config {
 				    }
 				}
 				# Do preproc macro substitution.
-				$value = preproc_macro_substitution ($value, $line_num) if ($value =~ /%%[\w\-]+%%/);
+				$value = preproc_macro_substitution ($value, $line_num, $skipped_macro_file) if ($value =~ /%%[\w\-]+%%/);
 				# Negate if it begins with ! and remove it.
 				my $neg = ($value =~ s{^!}{});
 				# Remove leading and trailing slash.
@@ -1753,7 +1789,8 @@ sub parse_config {
 			# missing macro definitions.
 			if ($config_check && !my_host ($line_num, $current_host)) {
 			    print "Note: Skipping macro file \"$macro_file\" on $line_num (applied to different host(s): $current_host)\n";
-			    print "      Any macros defined in this file may show as undefined in subsequent warnings.\n";
+			    print "      Any macros defined in this file may show as undefined in subsequent notes.\n";
+			    $skipped_macro_file = 1;
 			}
 			elsif (open (INCLUDEFILE, '<', $macro_file)) {
 			    my $include_file_line_num = 0;
@@ -4708,13 +4745,64 @@ sub send_notify {
 	# Can't send_error from here (it calls us), so warn: from cron,
 	# stderr is mailed separately.
 	if (!close (MAIL)) {
-	    warn "$SENDMAIL failed sending notification for $logfile: " .
-		($! ? "$!" : "exit status " . ($? >> 8)) . "\n";
+	    my $status = $?;
+	    if ($!) {
+		warn "$SENDMAIL failed sending notification for $logfile: $!\n";
+	    }
+	    elsif ($status == (75 << 8) && sendmail_is_opensmtpd ()) {
+		warn "$SENDMAIL did not hand the notification for $logfile to smtpd: smtpd is not running, and the message was saved in /var/spool/smtpd/offline for delivery when smtpd starts (exit status 75)\n";
+	    }
+	    else {
+		warn "$SENDMAIL failed sending notification for $logfile: " .
+		    describe_exit_status ($status) . "\n";
+	    }
 	}
     }
     else {
 	die "Unable to open $SENDMAIL. $!\n";
     }
+}
+
+# Describe a $? value from system, waitpid or close on a pipe.
+sub describe_exit_status {
+    my ($status) = @_;
+    return 'could not be run' if ($status == -1);
+    return 'killed by signal ' . ($status & 127) if ($status & 127);
+    my $code = $status >> 8;
+    return "exit status $code" . (exists ($SYSEXITS{$code}) ? " ($SYSEXITS{$code})" : '');
+}
+
+# Return 1 if $SENDMAIL is OpenSMTPD's (smtpctl), 0 if not or unknown.
+# Only called after a failed send, and cached. On OpenBSD, /usr/sbin/sendmail
+# is mailwrapper(8), which runs the program on the "sendmail" line of
+# /etc/mailer.conf (readable under reportnew's unveil of /etc, by
+# _reportnew too). Elsewhere OpenSMTPD installs sendmail as a symlink to
+# smtpctl, possibly through /etc/alternatives.
+sub sendmail_is_opensmtpd {
+    state $result;
+    return $result if (defined ($result));
+    $result = 0;
+    my $target = $SENDMAIL;
+    if ($^O eq 'openbsd') {
+	if (open (my $fh, '<', $MAILER_CONF)) {
+	    while (<$fh>) {
+		if (/^\s*sendmail\s+(\S+)/) {
+		    $target = $1;
+		    last;
+		}
+	    }
+	    close ($fh);
+	}
+    }
+    else {
+	for (my $i = 0; $i < 10 && -l $target; $i++) {
+	    my $link = readlink ($target);
+	    last if (!defined ($link));
+	    $target = ($link =~ m{^/}) ? $link : dirname ($target) . '/' . $link;
+	}
+    }
+    $result = 1 if (basename ($target) eq 'smtpctl');
+    return $result;
 }
 
 # Send error notification.
@@ -4896,7 +4984,7 @@ sub pid_exists {
 # it is still being expanded is a loop, which is reported (expanding it
 # would never end).
 sub preproc_macro_substitution {
-    my ($orig_regexp_line, $line_num) = @_;
+    my ($orig_regexp_line, $line_num, $skipped_macro_file) = @_;
     my $problem;
 
     (my $regexp_line = $orig_regexp_line) =~
@@ -4904,8 +4992,14 @@ sub preproc_macro_substitution {
     return ($regexp_line) if (!defined ($problem));
 
     if ($config_check) {
-	# Non-fatal error in config check mode; counted, and the line is
-	# left unexpanded.
+	# Non-fatal error in config check mode; the line is left unexpanded.
+	# An undefined macro in a host block whose macro file -c skipped (it
+	# is for another host) may be defined in that file, so it is noted
+	# but not counted. A loop, or any other undefined macro, is counted.
+	if ($skipped_macro_file && $problem =~ /^Undefined/) {
+	    print "Note: $problem on line $line_num (may be defined in the skipped macro file). $orig_regexp_line\n";
+	    return ($orig_regexp_line);
+	}
 	print "Warning: $problem on line $line_num. $orig_regexp_line\n";
 	$config_check_issues++;
 	return ($orig_regexp_line);
